@@ -19,7 +19,7 @@
 //! A stream the system takes away is opened again as the route is now, without telling the call (`recovery`):
 //! Android's AAudio disconnects the default device's whenever the route or the audio mode changes (the loudspeaker
 //! chosen, a headset plugged in, a call mode entered), and iOS invalidates its voice-processing unit when its media
-//! services reset (the unit itself goes on across route changes). It is tried again while the route settles; only one
+//! services reset (the unit goes on across route changes, unless the hardware's rate changes under it). It is tried again while the route settles; only one
 //! that cannot be opened again by then is a lost device. A stream that stops calling back without a word (iOS stops
 //! its audio unit while the session is interrupted, and may not start it again) is opened again too, once the system
 //! no longer holds the audio ([`NativeDevices::hold`]). A voice-processing unit is opened again as a speaker is, the
@@ -60,7 +60,7 @@ use self::tally::Tally;
 use crate::echo::Capture;
 use crate::failure::Failure;
 use crate::io::{AudioIo, IoEvent, IoSink};
-use crate::platform::voice_unit::{Events, Unit, UnitEvent, VoiceUnit};
+use crate::platform::voice_unit::{Events, Recorded, Unit, UnitEvent, VoiceUnit};
 use crate::redact;
 
 /// How long a stop fades out, in milliseconds.
@@ -734,10 +734,15 @@ impl Microphone {
         let rate = shared.unit.rate();
         let (capture_in, captured) = RingBuffer::new((rate * BACKLOG_SECONDS) as usize);
         let tally = Arc::new(Tally::new(Instant::now()));
-        shared.unit.record(Some(Box::new(capture::<f32>(
-            capture_in,
-            Arc::clone(&tally),
-        ))))?;
+        let mut heard = capture::<f32>(capture_in, Arc::clone(&tally));
+        let glitches = Arc::clone(&tally);
+        // A slice the unit missed is a glitch it goes on from, as a stream's overrun is.
+        shared
+            .unit
+            .record(Some(Box::new(move |recorded| match recorded {
+                Recorded::Samples(samples) => heard(samples),
+                Recorded::Missed => glitches.glitched(),
+            })))?;
         shared.issued += 1;
         shared.recording = shared.issued;
         tracing::info!(

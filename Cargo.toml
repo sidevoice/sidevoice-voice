@@ -67,7 +67,7 @@ tokio = { version = "1.53.2", default-features = false, features = ["rt", "sync"
 block2 = "0.6"
 coreaudio-rs = { version = "=0.14.2", default-features = false, features = ["audio_toolbox", "core_audio"] }
 objc2 = "0.6"
-objc2-audio-toolbox = { version = "0.3", default-features = false, features = ["std", "AUComponent", "AudioUnitProperties"] }
+objc2-audio-toolbox = { version = "0.3", default-features = false, features = ["std", "AUComponent", "AudioComponent", "AudioUnitProperties", "objc2-core-audio-types"] }
 objc2-avf-audio = { version = "0.3", default-features = false, features = ["std", "AVAudioSession", "AVAudioSessionTypes"] }
 objc2-core-audio-types = { version = "0.3", default-features = false, features = ["std", "CoreAudioBaseTypes"] }
 objc2-foundation = { version = "0.3", default-features = false, features = ["std", "block2", "NSDictionary", "NSError", "NSNotification", "NSOperation", "NSString", "NSValue"] }

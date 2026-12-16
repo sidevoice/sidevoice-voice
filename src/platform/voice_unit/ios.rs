@@ -2,21 +2,29 @@
 //! plays and bus 1 records, so the unit's echo canceller takes as its reference exactly what bus 0 plays. Its
 //! processing is never bypassed: echo cancellation, its noise suppression, and its automatic gain control, asked for
 //! explicitly. Nothing mutes its output or its input. Both client formats are mono 32-bit float, interleaved, at the
-//! session's rate when the unit is created; the unit converts to and from the hardware's, so a route at another rate (a
-//! Bluetooth hands-free headset) changes nothing here.
+//! session's rate when the unit is created.
+//!
+//! Bus 1 is read by a callback of this file's own (`heard`), registered on the global scope of element 1 as WebRTC's
+//! voice-processing unit does: it renders each slice into a buffer kept for the largest slice the unit says it hands
+//! (`kAudioUnitProperty_MaximumFramesPerSlice`), so nothing is allocated on the audio thread; a larger slice is missed,
+//! never grown into. Neither callback lets a panic cross into the system.
 //!
 //! The unit plays at the system's voice-call level, lower than the media level the call played at before:
 //! [`PLAYBACK_GAIN_DB`] raises what it is handed. Other apps' audio is ducked as little as the system allows (iOS 17 and
 //! later; before, it is ducked as the system does by default).
 //!
 //! The unit goes on across route changes (a headset, a car kit, the loudspeaker override, the session's category or
-//! mode), as voice-processing units do; such a change is said as [`UnitEvent::Changed`]. Only the media services
-//! being lost or reset, which invalidates every audio unit of the process, or no route fitting the category, is
-//! [`UnitEvent::Rerouted`]. An interruption stops the unit without a word; whoever watches its callbacks opens it again.
+//! mode), as voice-processing units do; such a change is said as [`UnitEvent::Changed`]. It is
+//! [`UnitEvent::Rerouted`], to be made again, when the media services are lost or reset (which invalidates every audio
+//! unit of the process), when no route fits the category, or when the hardware now runs at another rate than the unit
+//! was made for (a Bluetooth hands-free headset at 16 kHz): a unit made at the new rate then matches it, so a change
+//! makes it again once. An interruption stops the unit without a word; whoever watches its callbacks opens it again.
 //!
 //! This is plain audio-unit and audio-session work: it starts no system call (no CallKit, no LiveCommunicationKit), so the
 //! system's call interface never shows.
 
+use std::ffi::c_void;
+use std::panic::{catch_unwind, AssertUnwindSafe};
 use std::ptr::NonNull;
 
 use block2::RcBlock;
@@ -28,19 +36,23 @@ use objc2::runtime::{NSObjectProtocol, ProtocolObject};
 use objc2_audio_toolbox::{
     kAUVoiceIOProperty_BypassVoiceProcessing, kAUVoiceIOProperty_OtherAudioDuckingConfiguration,
     kAUVoiceIOProperty_VoiceProcessingEnableAGC, kAudioOutputUnitProperty_EnableIO,
-    kAudioOutputUnitProperty_SetInputCallback, kAudioUnitProperty_StreamFormat,
+    kAudioOutputUnitProperty_SetInputCallback, kAudioUnitErr_CannotDoInCurrentContext,
+    kAudioUnitErr_TooManyFramesToProcess, kAudioUnitProperty_MaximumFramesPerSlice,
+    kAudioUnitProperty_ShouldAllocateBuffer, kAudioUnitProperty_StreamFormat,
     AURenderCallbackStruct, AUVoiceIOOtherAudioDuckingConfiguration,
-    AUVoiceIOOtherAudioDuckingLevel,
+    AUVoiceIOOtherAudioDuckingLevel, AudioUnitRender, AudioUnitRenderActionFlags,
 };
 use objc2_avf_audio::{
     AVAudioSession, AVAudioSessionMediaServicesWereLostNotification,
     AVAudioSessionMediaServicesWereResetNotification, AVAudioSessionRouteChangeNotification,
     AVAudioSessionRouteChangeReason, AVAudioSessionRouteChangeReasonKey,
 };
-use objc2_core_audio_types::AudioBufferList;
+use objc2_core_audio_types::{AudioBuffer, AudioBufferList, AudioTimeStamp};
 use objc2_foundation::{NSNotification, NSNotificationCenter, NSNumber};
 
-use super::{Capture, Events, Render, UnitEvent, VoiceUnit};
+use super::{
+    after_route_change, client_rate, slice, Capture, Events, Recorded, Render, UnitEvent, VoiceUnit,
+};
 use crate::failure::Failure;
 
 /// How much what the unit plays is raised, in decibels, before it is handed to it (the operator's to tune after
@@ -51,8 +63,9 @@ use crate::failure::Failure;
 /// canceller takes what it plays, after this gain, as its reference, so the echo of the raised level is cancelled too.
 const PLAYBACK_GAIN_DB: f32 = 6.0;
 
-/// The rate the unit's clients run at when the session says none (it is not active yet).
-const FALLBACK_RATE: u32 = 48_000;
+/// The largest slice the unit is asked to hand at once, in frames: Apple's value for a unit that must keep running
+/// with the screen locked (QA1606). What the unit answers back is what the recording buffer holds.
+const MAX_FRAMES_PER_SLICE: u32 = 4_096;
 
 /// How much other apps' audio is ducked while the unit runs: as little as the system allows, and only while someone
 /// speaks (advanced ducking). The system's default ducks it heavily for the whole call.
@@ -61,15 +74,16 @@ const DUCKING: AUVoiceIOOtherAudioDuckingConfiguration = AUVoiceIOOtherAudioDuck
     mDuckingLevel: AUVoiceIOOtherAudioDuckingLevel::Min,
 };
 
-/// The voice-processing unit of a call, and the watch on its route.
+/// The voice-processing unit of a call, what records from it, and the watch on its route.
 pub(crate) struct Os {
     unit: AudioUnit,
     rate: u32,
-    /// Whether it records (bus 1 enabled, with a callback).
-    recording: bool,
+    /// The largest slice the unit hands at once, in frames: what a recording buffer holds.
+    frames: u32,
+    /// What bus 1's callback records into, while it records. Freed only once the unit no longer calls it.
+    listener: Option<Box<Listener>>,
     /// Whether it plays: started, and started again after a change of what it records.
     playing: bool,
-    /// Dropped after the unit: a notification that comes in between finds nothing to tell.
     _route: Route,
 }
 
@@ -77,7 +91,8 @@ impl VoiceUnit for Os {
     const PLAYBACK_GAIN_DB: f32 = PLAYBACK_GAIN_DB;
 
     fn open(events: Events) -> Result<Option<Self>, String> {
-        let rate = session_rate();
+        // SAFETY: a read of the shared session's current rate.
+        let rate = client_rate(unsafe { AVAudioSession::sharedInstance().sampleRate() });
         let mut unit = AudioUnit::new_uninitialized(IOType::VoiceProcessingIO)
             .map_err(|error| failed("create", &error))?;
         set(
@@ -104,6 +119,30 @@ impl VoiceUnit for Os {
             &format(rate),
             "output-format",
         )?;
+        // Bus 1 renders into this file's own buffer, never one the unit allocates.
+        set(
+            &mut unit,
+            kAudioUnitProperty_ShouldAllocateBuffer,
+            Scope::Output,
+            Element::Input,
+            &0u32,
+            "allocate",
+        )?;
+        set(
+            &mut unit,
+            kAudioUnitProperty_MaximumFramesPerSlice,
+            Scope::Global,
+            Element::Output,
+            &MAX_FRAMES_PER_SLICE,
+            "slice",
+        )?;
+        let frames: u32 = unit
+            .get_property(
+                kAudioUnitProperty_MaximumFramesPerSlice,
+                Scope::Global,
+                Element::Output,
+            )
+            .map_err(|error| failed("slice", &error))?;
         // The unit's own processing, all of it: never bypassed, and its gain control on (its default, said explicitly).
         set(
             &mut unit,
@@ -121,13 +160,14 @@ impl VoiceUnit for Os {
             &1u32,
             "agc",
         )?;
-        tracing::info!(rate, "the voice-processing unit was created");
+        tracing::info!(rate, frames, "the voice-processing unit was created");
         Ok(Some(Self {
             unit,
             rate,
-            recording: false,
+            frames: frames.max(1),
+            listener: None,
             playing: false,
-            _route: Route::watch(&events),
+            _route: Route::watch(&events, rate),
         }))
     }
 
@@ -136,7 +176,7 @@ impl VoiceUnit for Os {
     }
 
     fn record(&mut self, capture: Option<Capture>) -> Result<(), String> {
-        if capture.is_none() && !self.recording {
+        if capture.is_none() && self.listener.is_none() {
             return Ok(());
         }
         // Bus 1 is enabled or disabled only while the unit is uninitialised; what it plays waits in its ring meanwhile.
@@ -157,8 +197,7 @@ impl VoiceUnit for Os {
             .set_render_callback(move |args: Args<data::Raw>| {
                 // SAFETY: the unit hands the buffer list to fill, valid for this call.
                 let samples = unsafe { first_buffer(args.data.data) };
-                render(samples);
-                Ok(())
+                catch_unwind(AssertUnwindSafe(|| render(samples))).map_err(|_| ())
             })
             .map_err(|error| failed("render-callback", &error))?;
         self.start()
@@ -166,8 +205,9 @@ impl VoiceUnit for Os {
 }
 
 impl Os {
-    /// Enables bus 1, recording into `capture`. The unit is uninitialised.
-    fn listen(&mut self, mut capture: Capture) -> Result<(), String> {
+    /// Enables bus 1, recording into `capture` through a buffer of [`Os::frames`]. The unit is uninitialised; a
+    /// listener it had before is freed once the new one is registered in its place.
+    fn listen(&mut self, capture: Capture) -> Result<(), String> {
         set(
             &mut self.unit,
             kAudioOutputUnitProperty_EnableIO,
@@ -184,19 +224,28 @@ impl Os {
             &format(self.rate),
             "input-format",
         )?;
-        self.unit
-            .set_input_callback(move |args: Args<data::Raw>| {
-                // SAFETY: the buffer list the unit rendered bus 1 into, valid for this call.
-                let samples = unsafe { first_buffer(args.data.data) };
-                capture(samples);
-                Ok(())
-            })
-            .map_err(|error| failed("input-callback", &error))?;
-        self.recording = true;
+        let mut listener = Box::new(Listener {
+            unit: *self.unit.as_ref(),
+            buffer: vec![0.0; self.frames as usize].into_boxed_slice(),
+            capture,
+        });
+        let callback = AURenderCallbackStruct {
+            inputProc: Some(heard),
+            inputProcRefCon: std::ptr::from_mut::<Listener>(&mut *listener).cast::<c_void>(),
+        };
+        set(
+            &mut self.unit,
+            kAudioOutputUnitProperty_SetInputCallback,
+            Scope::Global,
+            Element::Input,
+            &callback,
+            "input-callback",
+        )?;
+        self.listener = Some(listener);
         Ok(())
     }
 
-    /// Disables bus 1 and drops what recorded. The unit is uninitialised.
+    /// Disables bus 1, forgets its callback, then frees what it recorded into. The unit is uninitialised.
     fn deafen(&mut self) -> Result<(), String> {
         set(
             &mut self.unit,
@@ -206,7 +255,11 @@ impl Os {
             &0u32,
             "disable-input",
         )?;
-        // The unit forgets the callback before it is freed.
+        self.forget_listener()
+    }
+
+    /// Clears bus 1's callback where [`Os::listen`] registered it, and frees its listener.
+    fn forget_listener(&mut self) -> Result<(), String> {
         let none = AURenderCallbackStruct {
             inputProc: None,
             inputProcRefCon: std::ptr::null_mut(),
@@ -215,12 +268,11 @@ impl Os {
             &mut self.unit,
             kAudioOutputUnitProperty_SetInputCallback,
             Scope::Global,
-            Element::Output,
+            Element::Input,
             &none,
             "input-callback",
         )?;
-        drop(self.unit.free_input_callback());
-        self.recording = false;
+        self.listener = None;
         Ok(())
     }
 
@@ -246,13 +298,96 @@ impl Os {
         Ok(())
     }
 
-    /// Stops and uninitialises the unit.
+    /// Stops and uninitialises the unit: once this returns, it calls neither callback.
     fn halt(&mut self) {
         // Either can only fail on a unit already stopped or uninitialised, which is what is wanted.
         let _ = self.unit.stop();
         let _ = self.unit.uninitialize();
         self.playing = false;
     }
+}
+
+impl Drop for Os {
+    /// The unit stops and forgets bus 1's callback before the listener it points at is freed.
+    fn drop(&mut self) {
+        self.halt();
+        if self.listener.is_some() && self.forget_listener().is_err() {
+            // The stopped unit never calls it again; it is not freed while the unit could still point at it.
+            std::mem::forget(self.listener.take());
+        }
+    }
+}
+
+/// What bus 1's callback renders into and hands on: the unit's handle, a buffer for the largest slice, and the capture.
+struct Listener {
+    unit: objc2_audio_toolbox::AudioUnit,
+    buffer: Box<[f32]>,
+    capture: Capture,
+}
+
+impl Listener {
+    /// Renders `frames` of bus 1 into the buffer and hands them on; a slice that does not fit, or that the unit
+    /// refuses, is missed and its status returned. Allocates nothing.
+    fn hear(
+        &mut self,
+        flags: NonNull<AudioUnitRenderActionFlags>,
+        time: NonNull<AudioTimeStamp>,
+        bus: u32,
+        frames: u32,
+    ) -> i32 {
+        let Some(samples) = slice(&mut self.buffer, frames) else {
+            (self.capture)(Recorded::Missed);
+            return kAudioUnitErr_TooManyFramesToProcess;
+        };
+        let bytes = std::mem::size_of_val(samples);
+        let mut list = AudioBufferList {
+            mNumberBuffers: 1,
+            mBuffers: [AudioBuffer {
+                mNumberChannels: 1,
+                mDataByteSize: u32::try_from(bytes).unwrap_or(u32::MAX),
+                mData: samples.as_mut_ptr().cast::<c_void>(),
+            }],
+        };
+        // SAFETY: the unit's handle, valid while it calls this; the list describes `samples`, which outlives the call.
+        let status = unsafe {
+            AudioUnitRender(
+                self.unit,
+                flags.as_ptr(),
+                time,
+                bus,
+                frames,
+                NonNull::from(&mut list),
+            )
+        };
+        if status != 0 {
+            (self.capture)(Recorded::Missed);
+            return status;
+        }
+        let rendered = list.mBuffers[0].mDataByteSize as usize / std::mem::size_of::<f32>();
+        let samples = samples.get(..rendered).unwrap_or(samples);
+        (self.capture)(Recorded::Samples(samples));
+        0
+    }
+}
+
+/// Bus 1's callback: the unit has recorded `frames`, to be rendered from it now.
+///
+/// # Safety
+///
+/// `listener` is the [`Listener`] [`Os::listen`] registered, alive until the unit no longer calls this, and used by
+/// nothing else meanwhile.
+unsafe extern "C-unwind" fn heard(
+    listener: NonNull<c_void>,
+    flags: NonNull<AudioUnitRenderActionFlags>,
+    time: NonNull<AudioTimeStamp>,
+    bus: u32,
+    frames: u32,
+    _data: *mut AudioBufferList,
+) -> i32 {
+    // SAFETY: as this function's contract says.
+    let listener = unsafe { listener.cast::<Listener>().as_mut() };
+    catch_unwind(AssertUnwindSafe(|| listener.hear(flags, time, bus, frames)))
+        .unwrap_or(kAudioUnitErr_CannotDoInCurrentContext)
 }
 
 /// Mono 32-bit float, interleaved, at `rate`: what the call plays and records.
@@ -264,17 +399,6 @@ fn format(rate: u32) -> objc2_core_audio_types::AudioStreamBasicDescription {
         channels: 1,
     }
     .to_asbd()
-}
-
-/// The session's rate, or [`FALLBACK_RATE`] when it says none.
-fn session_rate() -> u32 {
-    // SAFETY: a read of the shared session's current rate.
-    let rate = unsafe { AVAudioSession::sharedInstance().sampleRate() };
-    if (8_000.0..=192_000.0).contains(&rate) {
-        rate.round() as u32
-    } else {
-        FALLBACK_RATE
-    }
 }
 
 /// Sets one property of `unit`; `step` names it if the system refuses.
@@ -326,8 +450,9 @@ struct Route {
 }
 
 impl Route {
-    /// Tells `events` what the route's changes, and the media services' loss and reset, mean for the unit.
-    fn watch(events: &Events) -> Self {
+    /// Tells `events` what the route's changes, and the media services' loss and reset, mean for a unit made for
+    /// `rate`. Only the session is read here, never the unit, which may be going away on another thread.
+    fn watch(events: &Events, rate: u32) -> Self {
         let center = NSNotificationCenter::defaultCenter();
         let mut observers = Vec::new();
         let changes = {
@@ -335,7 +460,9 @@ impl Route {
             RcBlock::new(move |notification: NonNull<NSNotification>| {
                 // SAFETY: the center hands a notification valid for the block's call.
                 let notification = unsafe { notification.as_ref() };
-                events(route_event(notification));
+                // SAFETY: a read of the shared session's current rate.
+                let session = unsafe { AVAudioSession::sharedInstance().sampleRate() };
+                events(after_route_change(no_route(notification), rate, session));
             })
         };
         let services = {
@@ -372,19 +499,17 @@ impl Drop for Route {
     }
 }
 
-/// What a route change means for the unit: none fits the category any more (it is opened again once one does), or it
-/// goes on.
-fn route_event(notification: &NSNotification) -> UnitEvent {
+/// Whether a route change says that no route fits the session's category any more.
+fn no_route(notification: &NSNotification) -> bool {
     // SAFETY: Apple's key, linked from AVFAudio.
     let key = unsafe { AVAudioSessionRouteChangeReasonKey };
-    let reason = notification
+    notification
         .userInfo()
         .zip(key)
         .and_then(|(info, key)| info.objectForKey(key))
         .and_then(|value| value.downcast::<NSNumber>().ok())
-        .map(|number| AVAudioSessionRouteChangeReason(number.unsignedIntegerValue()));
-    match reason {
-        Some(AVAudioSessionRouteChangeReason::NoSuitableRouteForCategory) => UnitEvent::Rerouted,
-        _ => UnitEvent::Changed,
-    }
+        .is_some_and(|number| {
+            AVAudioSessionRouteChangeReason(number.unsignedIntegerValue())
+                == AVAudioSessionRouteChangeReason::NoSuitableRouteForCategory
+        })
 }
