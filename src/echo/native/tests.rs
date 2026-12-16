@@ -2,7 +2,7 @@
 //! room with reflections at 60, 75 and 95 ms, −6, −14 and −20 dB (the proof in sidevoice-core#89); FLEURS is the
 //! person, speaking over it.
 
-use super::EchoCanceller;
+use super::{Capture, EchoCanceller};
 use crate::audio::FRAME;
 use crate::test_support::{clip, FLEURS_ES, QUILTER};
 
@@ -56,7 +56,7 @@ fn reply() -> Vec<f32> {
 fn the_echo_of_the_reply_is_removed() {
     let reply = reply();
     let echo = room(&reply);
-    let left = cancel(&mut EchoCanceller::with(false), &reply, &echo);
+    let left = cancel(&mut EchoCanceller::with(true, false), &reply, &echo);
     let tail = left.len() - 4 * 16_000;
     let erle = db(energy(&echo[tail..left.len()]) / energy(&left[tail..]).max(1e-12));
     assert!(erle > 15.0, "{erle:.1} dB of echo removed");
@@ -73,8 +73,8 @@ fn the_person_is_kept_while_the_reply_plays() {
         *slot += sample;
     }
     for cleanup in [false, true] {
-        let both = cancel(&mut EchoCanceller::with(cleanup), &reply, &mic);
-        let alone = cancel(&mut EchoCanceller::with(cleanup), &reply, &echo);
+        let both = cancel(&mut EchoCanceller::with(true, cleanup), &reply, &mic);
+        let alone = cancel(&mut EchoCanceller::with(true, cleanup), &reply, &echo);
         let over = db(energy(&both[start..]) / energy(&alone[start..]).max(1e-12));
         assert!(
             over > 10.0,
@@ -86,7 +86,11 @@ fn the_person_is_kept_while_the_reply_plays() {
 #[test]
 fn the_call_s_processing_leaves_finite_audio() {
     let reply = reply();
-    let left = cancel(&mut EchoCanceller::new().unwrap(), &reply, &room(&reply));
+    let left = cancel(
+        &mut EchoCanceller::new(Capture::Raw).unwrap(),
+        &reply,
+        &room(&reply),
+    );
     assert_eq!(left.len(), reply.len() / FRAME * FRAME);
     assert!(left.iter().all(|s| s.is_finite()));
 }
@@ -96,11 +100,43 @@ fn changing_devices_discards_the_old_echo_and_gain_state() {
     let reply = reply();
     let echo = room(&reply);
     for cleanup in [false, true] {
-        let mut canceller = EchoCanceller::with(cleanup);
+        let mut canceller = EchoCanceller::with(true, cleanup);
         cancel(&mut canceller, &reply, &echo);
         canceller.reinitialize();
         let reset = cancel(&mut canceller, &reply, &echo);
-        let fresh = cancel(&mut EchoCanceller::with(cleanup), &reply, &echo);
+        let fresh = cancel(&mut EchoCanceller::with(true, cleanup), &reply, &echo);
         assert_eq!(reset, fresh, "reset preserves cleanup={cleanup}");
     }
+}
+
+#[test]
+fn a_voice_processed_capture_gets_the_high_pass_filter_alone() {
+    let canceller = EchoCanceller::new(Capture::VoiceProcessed).unwrap();
+    let config = canceller.0.config();
+    assert!(config.echo_canceller.is_none());
+    assert!(config.noise_suppression.is_none());
+    assert!(config.gain_controller2.is_none());
+    assert!(config.high_pass_filter.is_some());
+    let raw = EchoCanceller::new(Capture::Raw).unwrap();
+    let config = raw.0.config();
+    assert!(config.echo_canceller.is_some());
+    assert!(config.noise_suppression.is_some());
+    assert!(config.gain_controller2.is_some());
+    assert!(config.high_pass_filter.is_some());
+}
+
+#[test]
+fn a_voice_processed_capture_is_not_cancelled_again() {
+    // What the unit leaves (here, an echo it did not take out) reaches the detector as it is: the same reply heard
+    // again is not cancelled a second time, and nothing raises it either.
+    let reply = reply();
+    let echo = room(&reply);
+    let mut canceller = EchoCanceller::new(Capture::VoiceProcessed).unwrap();
+    let left = cancel(&mut canceller, &reply, &echo);
+    let tail = left.len() - 4 * 16_000;
+    let kept = db(energy(&left[tail..]) / energy(&echo[tail..left.len()]).max(1e-12));
+    assert!(
+        kept.abs() < 1.0,
+        "{kept:.1} dB from the voice-processed capture"
+    );
 }

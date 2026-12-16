@@ -8,8 +8,8 @@ use super::{AudioSession, SessionConfig, SessionMode};
 use crate::failure::Failure;
 
 /// iOS: `AVAudioSession.sharedInstance()`, the process's one session. The category is play-and-record, whatever the
-/// mode and the options. cpal's Core Audio host sets no category and no mode of its own (it only asks for a buffer
-/// size and reopens after an interruption), so what is configured here is what the system applies.
+/// mode and the options. The call's voice-processing unit (`platform::voice_unit`) sets no category and no mode of its
+/// own, so what is configured here is what the system applies; the unit's echo cancellation does not depend on it.
 ///
 /// The system, not the program, picks the output route, so the speaker is not selectable.
 pub struct Os;

@@ -275,10 +275,13 @@ The browser adapter flattens the serialized Rust stop reason in both `done` and 
 
 ## Echo cancellation
 
-The call cancels the echo of its own playback, never relying on the operating system's (sidevoice-core#89).
+The call cancels the echo of its own playback (sidevoice-core#89): with its own canceller where it plays and records
+through plain devices, and with the system's own on iOS, where it plays and records through Apple's voice-processing
+unit (operator decision, 2026-12-16, sidevoice-desktop#566: on a phone's loudspeaker, next to its microphone, the echo is
+more than AEC3 takes out).
 
-- **Natively** (`NativeIo`, `src/io/native.rs`), WebRTC's AEC3 through [Sonora](https://github.com/dignifiedquire/sonora),
-  a pure-Rust pipeline on macOS, Linux and Windows. The microphone's samples go to mono, to 16 kHz and into 10 ms frames, and each frame passes AEC3 before
+- **Natively on macOS, Linux, Windows and Android** (`NativeIo`, `src/io/native.rs`), WebRTC's AEC3 through
+  [Sonora](https://github.com/dignifiedquire/sonora), a pure-Rust pipeline. The microphone's samples go to mono, to 16 kHz and into 10 ms frames, and each frame passes AEC3 before
   the detector. The reference is the playback itself, taken at the moment the speaker's callback takes it (the same
   moment that moves the heard position), at the speaker's rate, to 16 kHz. Capture and reference go in step; AEC3
   estimates the delay left between them (the output buffer, the room, the input buffer). The same processing applies
@@ -287,6 +290,14 @@ The call cancels the echo of its own playback, never relying on the operating sy
   thread, never in a callback. A device that changes under a stream starts the canceller over; a chosen one that goes
   away gives way to the default one (said once, as `lost`, with the next list); the default one going away stops the
   call with `audio-device-unavailable`.
+- **Natively on iOS**, Apple's Voice Processing I/O (`src/platform/voice_unit/ios.rs`): one audio unit plays (bus 0)
+  and records (bus 1), so its canceller's reference is exactly what it plays; its noise suppression and gain control
+  run too, and it is never bypassed or muted, so the person can talk over a reply. Sonora keeps only the high-pass
+  filter there, so nothing is processed twice. The unit plays at the system's voice-call level, lower than the media
+  level: what it plays is raised by +6 dB and held under −1 dBFS by a limiter first (`PLAYBACK_GAIN_DB`, to tune on
+  devices), and other apps' audio is ducked as little as the system allows (iOS 17 and later). The rings, the
+  playback timing and the chunk reports are the same as elsewhere. No system call is started (no CallKit), so the
+  system's call interface never shows.
 - **In the browser**, the browser's own: the page's microphone always asks `getUserMedia` for
   `echoCancellation`; a track explicitly reporting it disabled is rejected before capture starts. The browser uses
   its rendered speaker output as the AEC reference. The playback worklet reports rendered level only; it never
@@ -349,7 +360,8 @@ The call knows nothing of the room; the app translates both ways.
 ## Status
 
 The state machine and its task, on the app's models through the module's interfaces, natively and in the browser.
-The device's microphone and speaker natively, with AEC3 (macOS, Linux and Windows). The browser's microphone and speaker
+The device's microphone and speaker natively, with AEC3 (macOS, Linux, Windows and Android) or Apple's voice-processing
+unit (iOS, still to be heard on devices). The browser's microphone and speaker
 (`getUserMedia` and Web Audio) and the npm package `@sidevoice/voice`, built and smoke-tested on every pull request
 and released with release-please (RELEASING.md); whether a chosen output device stays in the browser's echo canceller
 is still to be checked per browser (sidevoice-core#89).
@@ -379,10 +391,14 @@ src/            the crate sidevoice-voice
                   (what the output callback plays, and where each chunk is), io/native/playout.rs (the audio thread's
                   speaker side: one resampler per stream, the playback ring, the meter and chunk reports),
                   io/native/pipeline.rs (the capture through the echo canceller) and io/native/devices.rs
-                  (NativeDevices: which devices, listed and chosen)
+                  (NativeDevices: which devices, listed and chosen), io/native/loudness.rs (the playback gain and its
+                  limiter, where the speaker has one)
   audio.rs        mono, resampling and 10 ms frames, natively
-  echo.rs         echo cancellation: echo/native.rs (AEC3), echo/web.rs (the browser's)
+  echo.rs         echo cancellation: echo/native.rs (AEC3, or the high-pass alone after the system's voice
+                  processing), echo/web.rs (the browser's)
   runtime.rs      spawning, sleeping and clocks; runtime/native.rs (Tokio), runtime/web.rs (the browser)
+  platform.rs     the only code that touches the OS, natively: platform/audio_session.rs (the iOS audio session) and
+                  platform/voice_unit.rs (the voice-processing unit the call plays and records through: Apple's on iOS)
   web.rs          the bridge to JavaScript, only in the wasm32 build
   maybe_send.rs   Send and Sync in native builds only
 tests/          fixtures/, the recorded clips the unit tests hear

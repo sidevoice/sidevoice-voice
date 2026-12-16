@@ -26,12 +26,18 @@ pub struct SessionConfig {
 }
 
 /// The processing the system applies to a session's audio.
+///
+/// On iOS the call plays and records through Apple's voice-processing unit in either mode: the unit cancels the echo
+/// of what it plays, suppresses noise and controls the microphone's gain, and plays at the system's voice-call level
+/// (lower than the media level; the call raises what it plays to make up for it). The mode does not turn any of that on
+/// or off.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum SessionMode {
     /// None beyond the category's.
     Default,
-    /// The system's tuning for a voice call: a level and a routing it chooses for speech. It brings no echo
-    /// cancellation to the audio unit the call opens.
+    /// The system's tuning for a voice call: a level and a routing it chooses for speech. The mode Apple pairs with the
+    /// voice-processing unit the call opens on iOS, and the one a Bluetooth headset's own controls (the AirPods'
+    /// press-to-mute) work in.
     VoiceChat,
 }
 

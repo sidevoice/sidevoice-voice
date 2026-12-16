@@ -34,6 +34,9 @@ pub(crate) enum Failure {
     /// The iOS audio session refused a step.
     #[allow(dead_code, reason = "only the iOS platform module raises it")]
     AudioSession,
+    /// The system's voice-processing unit refused a step.
+    #[allow(dead_code, reason = "only the iOS platform module raises it")]
+    VoiceUnit,
 }
 
 impl Failure {
@@ -54,6 +57,7 @@ impl Failure {
         #[cfg(native)]
         Self::AudioStreamReopen,
         Self::AudioSession,
+        Self::VoiceUnit,
     ];
 
     /// The stable code, `voice.<kebab-name>`: the `error.type` of a log line.
@@ -73,6 +77,7 @@ impl Failure {
             #[cfg(native)]
             Self::AudioStreamReopen => "voice.audio-stream-reopen-failed",
             Self::AudioSession => "voice.audio-session-refused",
+            Self::VoiceUnit => "voice.voice-unit-refused",
         }
     }
 }
