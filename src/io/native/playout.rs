@@ -1,6 +1,7 @@
 //! The speaker's side of the native audio thread (`Playout`): what it is told to play, resampled to the speaker's rate
-//! by one resampler that keeps its state from chunk to chunk, queued into the playback ring as room frees up, what the
-//! callback took metered back at 16 kHz, and when each chunk starts and ends at the speaker.
+//! by one resampler that keeps its state from chunk to chunk, raised by the speaker's playback gain where it has one
+//! (`loudness`), queued into the playback ring as room frees up, what the callback took metered back at 16 kHz, and
+//! when each chunk starts and ends at the speaker.
 //!
 //! One resampler for the whole stream, never one per chunk: a fresh one would start each chunk from silence and stop
 //! one input sample short of its end, a click at every boundary and chunks a little shorter than they were.
@@ -10,6 +11,7 @@ use std::sync::atomic::Ordering;
 use rtrb::{Consumer, Producer};
 
 use super::drain;
+use super::loudness::Loudness;
 use super::output::{Counters, Queue, ReferenceSample, Schedule};
 use super::pipeline::Pipeline;
 use crate::audio::Resampler;
@@ -34,6 +36,8 @@ pub(super) struct Playout {
     rate: u32,
     /// The stream's resampler, and the rate it takes.
     resampler: Option<(u32, Resampler)>,
+    /// The speaker's playback gain, applied after the resampler; none at 0 dB.
+    loudness: Option<Loudness>,
     pub(super) queue: Queue,
     /// Where a stop's flush ends, until it has played.
     ending: Option<u64>,
@@ -43,11 +47,12 @@ pub(super) struct Playout {
 }
 
 impl Playout {
-    /// The speaker's side of a speaker at `rate`.
-    pub(super) fn new(rate: u32) -> Self {
+    /// The speaker's side of a speaker at `rate`, whose playback is raised by `gain_db` decibels.
+    pub(super) fn new(rate: u32, gain_db: f32) -> Self {
         Self {
             rate,
             resampler: None,
+            loudness: Loudness::new(gain_db, rate),
             queue: Queue::default(),
             ending: None,
             had_chunks: false,
@@ -56,7 +61,8 @@ impl Playout {
         }
     }
 
-    /// Does what it is told. A stop also starts the resampler over: what comes after it does not follow what was cut.
+    /// Does what it is told. A stop also starts the resampler and the gain's limiter over: what comes after it does not
+    /// follow what was cut.
     pub(super) fn command(&mut self, command: Command, counters: &Counters) {
         match command {
             Command::Play {
@@ -80,6 +86,9 @@ impl Playout {
                         + 2,
                 );
                 resampler.process(&samples, &mut resampled);
+                if let Some(loudness) = &mut self.loudness {
+                    loudness.apply(&mut resampled);
+                }
                 self.had_chunks = true;
                 self.ending = None;
                 self.queue.play(utterance, chunk, resampled);
@@ -87,6 +96,9 @@ impl Playout {
             Command::Stop => {
                 self.ending = Some(self.queue.stop(counters));
                 self.resampler = None;
+                if let Some(loudness) = &mut self.loudness {
+                    loudness.reset();
+                }
             }
         }
     }

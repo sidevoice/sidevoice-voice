@@ -51,18 +51,26 @@ wasm-bindgen-futures = "0.4.79"
 # - the device's microphone and speaker (src/io/native.rs). cpal opens the system's default devices
 #   (ALSA on Linux, which needs its development files to build; Core Audio on macOS), and their callbacks only move
 #   samples through rtrb's lock-free rings. Sonora's pure-Rust WebRTC pipeline handles AEC3, noise suppression,
-#   gain control and the high-pass filter on every native OS (src/echo/native.rs).
+#   gain control and the high-pass filter (src/echo/native.rs). On iOS the call plays and records through Apple's
+#   voice-processing unit instead (src/platform/voice_unit/ios.rs), which cancels the echo itself; Sonora keeps only
+#   the high-pass filter there.
 [target.'cfg(not(target_arch = "wasm32"))'.dependencies]
 cpal = "=0.18.2"
 rtrb = "=0.4.0"
 sonora = "=0.2.0"
 tokio = { version = "1.53.2", default-features = false, features = ["rt", "sync", "time"] }
 
-# iOS only: the process's audio session (src/platform/audio_session/ios.rs). cpal already links these on iOS, with the same
-# features.
+# iOS only: the process's audio session (src/platform/audio_session/ios.rs), and Apple's voice-processing unit with the
+# session's route notifications (src/platform/voice_unit/ios.rs). cpal already links all of these on iOS, at the same
+# versions.
 [target.'cfg(target_os = "ios")'.dependencies]
+block2 = "0.6"
+coreaudio-rs = { version = "=0.14.2", default-features = false, features = ["audio_toolbox", "core_audio"] }
+objc2 = "0.6"
+objc2-audio-toolbox = { version = "0.3", default-features = false, features = ["std", "AUComponent", "AudioUnitProperties"] }
 objc2-avf-audio = { version = "0.3", default-features = false, features = ["std", "AVAudioSession", "AVAudioSessionTypes"] }
-objc2-foundation = { version = "0.3", default-features = false, features = ["std", "NSError", "NSString"] }
+objc2-core-audio-types = { version = "0.3", default-features = false, features = ["std", "CoreAudioBaseTypes"] }
+objc2-foundation = { version = "0.3", default-features = false, features = ["std", "block2", "NSDictionary", "NSError", "NSNotification", "NSOperation", "NSString", "NSValue"] }
 
 [target.'cfg(not(target_arch = "wasm32"))'.dev-dependencies]
 # Captures what the call logs, in the tests that look at it.

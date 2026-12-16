@@ -1,5 +1,7 @@
-//! Sonora's WebRTC audio processing: AEC3 at 16 kHz mono in 10 ms frames, with automatic delay estimation,
-//! the high-pass filter, moderate noise suppression and adaptive digital gain.
+//! Sonora's WebRTC audio processing at 16 kHz mono in 10 ms frames. On a microphone as the device gives it
+//! ([`Capture::Raw`]): AEC3 with automatic delay estimation, the high-pass filter, moderate noise suppression and
+//! adaptive digital gain. On a microphone the system's voice-processing unit already cleaned
+//! ([`Capture::VoiceProcessed`]): the high-pass filter only, so that nothing is done twice.
 #![cfg(native)]
 
 #[cfg(test)]
@@ -14,18 +16,35 @@ use sonora::{AudioProcessing, Config, StreamConfig};
 use crate::audio::FRAME;
 use crate::turns::RATE;
 
-/// The echo canceller of one call. Every capture frame must follow the playback frame of the same 10 ms.
+/// What the microphone's audio is when it reaches the call.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) enum Capture {
+    /// As the device records it: the echo of the playback is in it.
+    Raw,
+    /// Through the system's voice-processing unit, which played the call's playback itself: the echo is already
+    /// cancelled, and the noise suppressed and the level controlled by the unit. AEC3 on top would cancel against a
+    /// reference the unit has already used, and a second noise suppressor or gain control would distort what the
+    /// first left (the adaptive gain would also raise what is left of the echo); only the high-pass filter, harmless
+    /// twice, stays.
+    VoiceProcessed,
+}
+
+/// The echo canceller of one call, or the high-pass filter alone on a voice-processed capture. Every capture frame must
+/// follow the playback frame of the same 10 ms.
 #[derive(Debug)]
 pub(crate) struct EchoCanceller(AudioProcessing);
 
 impl EchoCanceller {
-    /// AEC3 with the high-pass filter, noise suppression and adaptive gain.
-    pub(crate) fn new() -> Result<Self, String> {
-        Ok(Self::with(true))
+    /// The processing `capture` needs.
+    pub(crate) fn new(capture: Capture) -> Result<Self, String> {
+        Ok(match capture {
+            Capture::Raw => Self::with(true, true),
+            Capture::VoiceProcessed => Self::with(false, false),
+        })
     }
 
-    /// AEC3 and the high-pass filter, with noise suppression and gain when `cleanup` says so.
-    fn with(cleanup: bool) -> Self {
+    /// The high-pass filter, with AEC3 when `echo` says so and noise suppression and gain when `cleanup` does.
+    fn with(echo: bool, cleanup: bool) -> Self {
         let stream = StreamConfig::new(RATE, 1);
         Self(
             AudioProcessing::builder()
@@ -39,7 +58,7 @@ impl EchoCanceller {
                         multi_channel_capture: false,
                         ..Default::default()
                     },
-                    echo_canceller: Some(Aec::default()),
+                    echo_canceller: echo.then(Aec::default),
                     high_pass_filter: Some(HighPassFilter::default()),
                     noise_suppression: cleanup.then(NoiseSuppression::default),
                     gain_controller2: cleanup.then(|| GainController2 {

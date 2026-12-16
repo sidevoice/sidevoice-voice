@@ -4,12 +4,14 @@
 //! The reference is what the output callback took, at the moment it took it, at the output's rate; it goes through
 //! the same conversion. Capture and reference go in lockstep: each capture frame takes the oldest reference frame,
 //! or silence when the speaker had nothing; a reference that runs ahead (two devices, two clocks) is kept to half a
-//! second, the rest dropped from its oldest end. What delay is left, AEC3 estimates.
+//! second, the rest dropped from its oldest end. What delay is left, AEC3 estimates. On a capture the system's
+//! voice-processing unit already cleaned the reference goes the same way, for the meter and the timing, and the canceller
+//! only filters (`echo`).
 
 use std::collections::VecDeque;
 
 use crate::audio::{downmix, Framer, Resampler, FRAME};
-use crate::echo::EchoCanceller;
+use crate::echo::{Capture, EchoCanceller};
 use crate::turns::RATE;
 
 /// The most reference frames kept ahead of the capture.
@@ -31,11 +33,13 @@ pub(crate) struct Pipeline {
 }
 
 impl Pipeline {
-    /// A pipeline for a microphone of `capture_rate` and `channels`, and a speaker of `render_rate`.
+    /// A pipeline for a microphone of `capture_rate` and `channels` whose audio is `capture`, and a speaker of
+    /// `render_rate`.
     pub(crate) fn new(
         capture_rate: u32,
         channels: usize,
         render_rate: u32,
+        capture: Capture,
     ) -> Result<Self, String> {
         Ok(Self {
             channels,
@@ -47,7 +51,7 @@ impl Pipeline {
             render_rate,
             render_frames: Framer::default(),
             ahead: VecDeque::new(),
-            echo: EchoCanceller::new()?,
+            echo: EchoCanceller::new(capture)?,
             scratch: Vec::new(),
         })
     }

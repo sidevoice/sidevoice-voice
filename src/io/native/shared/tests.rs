@@ -8,6 +8,7 @@ use futures_channel::mpsc::{unbounded, UnboundedReceiver};
 use futures_util::StreamExt;
 
 use super::*;
+use crate::echo::Capture;
 use crate::io::native::output::{Counters, Output, ReferenceSample};
 use crate::io::native::pipeline::Pipeline;
 use crate::io::native::playout::{Command, Playout};
@@ -398,7 +399,7 @@ impl Device {
         let state = Arc::new(Mutex::new(DeviceState {
             sink: None,
             commands: VecDeque::new(),
-            playout: Playout::new(DEVICE_RATE),
+            playout: Playout::new(DEVICE_RATE, 0.0),
             playback,
             output: Output::new(
                 queued,
@@ -406,7 +407,7 @@ impl Device {
                 (DEVICE_RATE * crate::io::native::FADE_MS / 1000) as usize,
             ),
             counters: Counters::default(),
-            pipeline: Pipeline::new(RATE, 1, DEVICE_RATE).unwrap(),
+            pipeline: Pipeline::new(RATE, 1, DEVICE_RATE, Capture::Raw).unwrap(),
             taken,
             reference,
             reference_out,

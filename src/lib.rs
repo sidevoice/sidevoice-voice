@@ -9,7 +9,8 @@
 //! `turns` (segmentation: detector windows into turns), `recognition` (the queue, the acceptance filter and the merge
 //! window), `speech` (a text in sentence chunks), `playback` (the queue, barge-in and the heard position), `take` (what
 //! the microphone gave over one stretch of listening, and where the turns fell in it) and `call`
-//! (the state machine that runs the three regions), and `platform` (what the operating system decides: the audio session).
+//! (the state machine that runs the three regions), and `platform` (what the operating system decides: the audio
+//! session, and the voice-processing unit the call plays and records through where there is one).
 
 #[cfg(native)]
 mod audio;

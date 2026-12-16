@@ -14,6 +14,7 @@ use super::playout::{playback_complete, send_capture_after_playback};
 use super::tally::{Counts, Tally, FIRST_SECONDS};
 use super::{capture, drain, failure, goes_on, reopens};
 use crate::call::{Call, Effect, Input};
+use crate::echo::Capture;
 use crate::event::{TurnEvent, VoiceEvent};
 use crate::io::{IoEvent, IoSink, RenderedMailbox};
 use crate::say::SayEvent;
@@ -90,7 +91,7 @@ fn completion_waits_for_a_callback_that_publishes_after_the_reference_drain() {
     drain(&mut reference, &mut drained, 1);
     count += drained.len() as u64;
     assert!(drained.iter().any(|sample| sample.value > 0.0));
-    let mut pipeline = Pipeline::new(16_000, 1, 16_000).unwrap();
+    let mut pipeline = Pipeline::new(16_000, 1, 16_000, Capture::Raw).unwrap();
     let mut events = vec![IoEvent::Rendered(
         pipeline.render(
             &drained
@@ -315,7 +316,7 @@ fn recorded_speaker_echo_cannot_start_a_turn_but_a_person_over_it_can() {
                 chunk: 0,
             },
         ));
-        let mut pipeline = Pipeline::new(16_000, 1, 16_000).unwrap();
+        let mut pipeline = Pipeline::new(16_000, 1, 16_000, Capture::Raw).unwrap();
         let mut vad = EnergyVad::new();
         let mut clean = Vec::new();
         let mut now = 0;
@@ -402,7 +403,7 @@ fn at_48k(samples: &[f32]) -> Vec<f32> {
 #[test]
 fn the_capture_comes_out_at_16_khz_in_frames_without_the_echo() {
     let reply = at_48k(&clip(QUILTER, 0.7));
-    let mut pipeline = Pipeline::new(48_000, 2, 48_000).unwrap();
+    let mut pipeline = Pipeline::new(48_000, 2, 48_000, Capture::Raw).unwrap();
     let mut heard = 0;
     let mut echo_in = 0.0_f64;
     let mut echo_out = 0.0_f64;
