@@ -2,7 +2,7 @@
      light/dark pair as in the repository's README; where the page ignores <picture>, the light one shows. -->
 <picture>
   <source media="(prefers-color-scheme: dark)" srcset="https://raw.githubusercontent.com/sidevoice/sidevoice-voice/main/.github/assets/readme-header-on-dark.svg" />
-  <img alt="Sidevoice — Give your coding agent a voice. Keep talking." src="https://raw.githubusercontent.com/sidevoice/sidevoice-voice/main/.github/assets/readme-header.svg" width="750" />
+  <img alt="Sidevoice — Give your AI agent a voice. Keep talking." src="https://raw.githubusercontent.com/sidevoice/sidevoice-voice/main/.github/assets/readme-header.svg" width="750" />
 </picture>
 
 # @sidevoice/voice
