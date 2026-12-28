@@ -2,7 +2,7 @@
      (https://shieldcn.dev), each a light/dark pair so the row follows the reader's GitHub theme. -->
 <picture>
   <source media="(prefers-color-scheme: dark)" srcset=".github/assets/readme-header-on-dark.svg" />
-  <img alt="Sidevoice — Give your coding agent a voice. Keep talking." src=".github/assets/readme-header.svg" width="750" />
+  <img alt="Sidevoice — Give your AI agent a voice. Keep talking." src=".github/assets/readme-header.svg" width="750" />
 </picture>
 
 <p>
@@ -13,7 +13,7 @@
 
 # sidevoice-voice
 
-Reading your coding agent's plans, diffs and summaries all day is tiring. **Sidevoice** turns the exchange you
+Reading your AI agent's plans, diffs and summaries all day is tiring. **Sidevoice** turns the exchange you
 already have with your agent into a voice call. The agent keeps its context and keeps writing as usual; it also
 speaks its replies, and you answer by voice and can interrupt it — from the sofa or on a walk, not only at your desk.
 
