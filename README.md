@@ -13,12 +13,12 @@
 
 # sidevoice-voice
 
-Talk to your AI agents instead of reading them. [Sidevoice](https://sidevoice.ai) is open source, local-first voice
-for AI agents. [Download the app](https://sidevoice.ai/#install).
+The voice call behind [Sidevoice](https://sidevoice.ai), the open source app for talking with your AI agents: a Rust
+crate and a WebAssembly package. To use Sidevoice, [download the app](https://sidevoice.ai/#install).
 
 Reading your AI agent's plans, diffs and summaries all day is tiring. **Sidevoice** turns the exchange you
 already have with your agent into a voice call. The agent keeps its context and keeps writing as usual; it also
-speaks its replies, and you answer by voice and can interrupt it — from the sofa or on a walk, not only at your desk.
+speaks its replies, and you answer by voice and can interrupt it — from the sofa, not only at your desk.
 
 **sidevoice-voice** is the call itself, on the device you call from. It listens to the microphone, tells when you
 start and stop speaking, has what you said transcribed, and tells the app your turns as words. It says what the app
